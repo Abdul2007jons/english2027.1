@@ -15,9 +15,9 @@ CHANNEL_ID = os.getenv("CHANNEL_ID", "@ingliztiliuzz")
 # OpenRouter Configuration (Updated with tested high-performance active models)
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_API_KEY_2 = os.getenv("OPENROUTER_API_KEY_2", "")
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "cohere/north-mini-code:free")
-OPENROUTER_MODEL_2 = os.getenv("OPENROUTER_MODEL_2", "nvidia/nemotron-3-ultra-550b-a55b:free")
-OPENROUTER_MODEL_3 = os.getenv("OPENROUTER_MODEL_3", "nvidia/nemotron-3.5-lightning:free")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
+OPENROUTER_MODEL_2 = os.getenv("OPENROUTER_MODEL_2", "nvidia/nemotron-3.5-lightning:free")
+OPENROUTER_MODEL_3 = os.getenv("OPENROUTER_MODEL_3", "google/gemma-4-31b-it:free")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 # Scheduling Configuration
@@ -28,9 +28,22 @@ TESTS_PER_DAY = 2
 
 # Advanced Memory Configuration
 RECENT_TOPICS_COOLDOWN = 60          # Do not repeat a topic until at least 60 other topics have been posted
-MEMORY_BLACKLIST_LIMIT = 100         # Number of recently taught words/idioms passed in the AI prompt forbidden list
-MEMORY_HISTORY_SUMMARY_LIMIT = 25    # Detailed lesson records provided to the AI prompt context
+MEMORY_BLACKLIST_LIMIT = 150         # Number of recently taught words/idioms passed in the AI prompt forbidden list
+MEMORY_HISTORY_SUMMARY_LIMIT = 30    # Detailed lesson records provided to the AI prompt context
 HISTORY_RESET_AFTER = 120            # Topic cycle reset threshold
+
+# Deduplication & Similarity Thresholds
+LESSON_MAX_RETRIES = 3               # Regenerate lesson if overlap/duplication is detected
+TEST_MAX_RETRIES = 3                 # Regenerate quiz if duplicate question/answer is detected
+LESSON_SIMILARITY_THRESHOLD = 0.42   # Jaccard keyword similarity threshold to flag duplicate lesson content
+TEST_SIMILARITY_THRESHOLD = 0.55     # Jaccard keyword similarity threshold to flag duplicate test question
+
+# Tiered Auto Memory Cleaner Configuration
+AUTO_CLEAN_CHECK_HOURS = int(os.getenv("AUTO_CLEAN_CHECK_HOURS", 24))   # Check memory hygiene daily
+TOPIC_COOLDOWN_TTL_DAYS = int(os.getenv("TOPIC_COOLDOWN_TTL_DAYS", 14)) # Topics age out of cooldown after 14 days
+TEST_MEMORY_TTL_DAYS = int(os.getenv("TEST_MEMORY_TTL_DAYS", 45))       # Old test records cleaned after 45 days
+VOCAB_MEMORY_TTL_DAYS = int(os.getenv("VOCAB_MEMORY_TTL_DAYS", 90))     # Taught vocab/idioms strictly blocked for 90 days
+ARCHIVE_MAX_LESSONS = int(os.getenv("ARCHIVE_MAX_LESSONS", 200))        # Max detailed lesson records kept on disk
 
 # Post Types
 POST_TYPE_LESSON = "lesson"

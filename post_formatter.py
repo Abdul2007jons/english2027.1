@@ -174,7 +174,7 @@ class PostFormatter:
 /lesson — Generate an instant lesson
 /test — Generate an instant quiz
 /status — View detailed memory & posting statistics
-/portfolio — View live crypto trading positions & P&L
+/memory — Manage or clear bot memory
 
 ✅ <b>Follow us:</b>
 |<a href="https://t.me/+QxanmBn5JImTJfQe">Telegram</a> | <a href="https://instagram.com/englishnativetv?igshid=ZDdkNTZiNTM=">Instagram</a> | <a href="https://m.youtube.com/@englishnativetv/videos">YouTube</a>"""

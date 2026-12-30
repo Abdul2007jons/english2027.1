@@ -6,8 +6,6 @@ and multi-tier model/key fallback architecture.
 
 import sys
 import io
-import sys
-import io
 
 # Fix Windows console encoding for Unicode/emojis
 if sys.platform == 'win32':
@@ -47,10 +45,17 @@ class AIClient:
             self.openrouter_model,
             self.openrouter_model_2,
             self.openrouter_model_3,
-            "liquid/lfm-2.5-2.6b:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "z-ai/glm-5.3:free",
         ]
 
-    async def generate_lesson(self, topic: str, category: str = "", memory_context: str = "") -> dict:
+    async def generate_lesson(
+        self,
+        topic: str,
+        category: str = "",
+        memory_context: str = "",
+        temperature: float = 0.75,
+    ) -> dict:
         """
         Generate a high-impact, professional English lesson with anti-repetition memory.
         Enforces a structured teaching format: Hook -> 3 Core Breakdown Items -> Pro Tip -> Micro-Challenge.
@@ -127,19 +132,25 @@ Which word best describes how you feel right before a big job interview? Write a
             {"role": "user", "content": prompt},
         ]
 
-        content = await asyncio.to_thread(self._get_ai_response, messages)
+        content = await asyncio.to_thread(self._get_ai_response, messages, temperature)
         if not content:
             print("AI generation failed for lesson; using fallback lesson.")
             return self._get_fallback_lesson(topic)
 
         try:
             parsed = self._parse_lesson(content, fallback_topic=topic, category=category)
+            parsed["is_fallback"] = False
             return parsed
         except Exception as e:
             print(f"Error parsing lesson: {e}; using fallback lesson.")
             return self._get_fallback_lesson(topic)
 
-    async def generate_test(self, used_topics: list = None, memory_context: str = "") -> dict:
+    async def generate_test(
+        self,
+        used_topics: list = None,
+        memory_context: str = "",
+        temperature: float = 0.75,
+    ) -> dict:
         """
         Generate an interactive, high-value English test question with smart distractors
         and a detailed pedagogical explanation explaining why the correct answer fits
@@ -179,13 +190,15 @@ EXPLANATION: [Pedagogical breakdown with 💡, ✅, and ❌ explaining the rule 
             {"role": "user", "content": prompt},
         ]
 
-        content = await asyncio.to_thread(self._get_ai_response, messages)
+        content = await asyncio.to_thread(self._get_ai_response, messages, temperature)
         if not content:
             print("AI generation failed for test; using fallback test.")
             return self._get_fallback_test()
 
         try:
-            return self._parse_test(content)
+            parsed = self._parse_test(content)
+            parsed["is_fallback"] = False
+            return parsed
         except Exception as e:
             print(f"Error parsing test: {e}; using fallback test.")
             return self._get_fallback_test()
@@ -244,7 +257,7 @@ JSON format:
             print(f"Error parsing batch tests: {e}")
             return None
 
-    def _get_ai_response(self, messages: list) -> str:
+    def _get_ai_response(self, messages: list, temperature: float = 0.75) -> str:
         """
         Execute API request with layered fallback across multiple models and keys:
         1. Iterate through candidate free models in order of quality.
@@ -264,7 +277,7 @@ JSON format:
         for model in models_to_try:
             for key_idx, key in enumerate(keys, 1):
                 try:
-                    result = self._call_openrouter(messages, model=model, api_key=key)
+                    result = self._call_openrouter(messages, model=model, api_key=key, temperature=temperature)
                     if result:
                         print(f"[AI-SUCCESS] Generated content successfully using [{model}] (Key #{key_idx}).")
                         return result
@@ -280,14 +293,14 @@ JSON format:
         print("[AI-ERROR] All OpenRouter models and fallback keys exhausted.")
         return None
 
-    def _call_openrouter(self, messages: list, model: str, api_key: str) -> str:
+    def _call_openrouter(self, messages: list, model: str, api_key: str, temperature: float = 0.75) -> str:
         """Direct HTTP POST request to OpenRouter chat completions"""
         url = f"{self.openrouter_base_url}/chat/completions"
         payload = {
             "model": model,
             "messages": messages,
             "max_tokens": 2200,
-            "temperature": 0.75,
+            "temperature": temperature,
         }
 
         data = json.dumps(payload).encode("utf-8")
@@ -299,11 +312,13 @@ JSON format:
         }
 
         req = urllib.request.Request(url, data=data, headers=headers)
-        with urllib.request.urlopen(req, timeout=20) as response:
+        with urllib.request.urlopen(req, timeout=45) as response:
             res_json = json.loads(response.read().decode("utf-8"))
             choices = res_json.get("choices", [])
             if choices:
-                return choices[0].get("message", {}).get("content", "").strip()
+                content = choices[0].get("message", {}).get("content")
+                if content:
+                    return content.strip()
             return None
 
     def _parse_lesson(self, content: str, fallback_topic: str = "", category: str = "") -> dict:
@@ -444,6 +459,7 @@ JSON format:
             "category": "Vocabulary",
             "target_items": ["Exhausted", "Drained", "Worn out"],
             "content": body,
+            "is_fallback": True,
         }
 
     def _get_fallback_test(self) -> dict:
@@ -458,4 +474,5 @@ JSON format:
                 "not an infinitive marker! Prepositions must be followed by a noun or a gerund (-ing form). "
                 "Therefore, 'meeting' is the only correct answer. 🎯"
             ),
+            "is_fallback": True,
         }

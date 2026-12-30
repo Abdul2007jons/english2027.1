@@ -32,13 +32,13 @@ if sys.platform == 'win32':
 
 from config import (
     BOT_TOKEN, CHANNEL_ID, POST_INTERVAL_HOURS, TEST_INTERVAL_HOURS,
-    TOPICS_DATA, GENERAL_TAGS, CATEGORY_ROTATION
+    TOPICS_DATA, GENERAL_TAGS, CATEGORY_ROTATION,
+    AUTO_CLEAN_CHECK_HOURS, LESSON_MAX_RETRIES, TEST_MAX_RETRIES,
 )
 import random
 from ai_client import AIClient
 from topic_history import TopicHistory
 from post_formatter import PostFormatter
-from portfolio_viewer import format_portfolio_message, save_subscriber_chat_id
 
 logging.basicConfig(
     level=logging.INFO,
@@ -193,11 +193,11 @@ class EnglishBot:
         self.waiting_for_model = {}
         self.active_tests = {}
         self.subscriber_cache = {}
-        self.category_idx = 0
+        self.category_idx = self.topic_history.category_idx
         self.running = True
 
     async def start_scheduler(self):
-        """Start the posting scheduler"""
+        """Start the posting and auto memory cleaner scheduler"""
         self.scheduler.add_job(
             self.send_lesson,
             'interval',
@@ -214,8 +214,33 @@ class EnglishBot:
             replace_existing=True
         )
 
+        self.scheduler.add_job(
+            self.run_scheduled_memory_cleanup,
+            'interval',
+            hours=AUTO_CLEAN_CHECK_HOURS,
+            id='memory_cleanup_job',
+            replace_existing=True
+        )
+
         self.scheduler.start()
-        logger.info("🚀 Scheduler started — lessons every %dh, tests every %dh", POST_INTERVAL_HOURS, TEST_INTERVAL_HOURS)
+        logger.info(
+            "🚀 Scheduler started — lessons every %dh, tests every %dh, auto memory cleaner every %dh",
+            POST_INTERVAL_HOURS, TEST_INTERVAL_HOURS, AUTO_CLEAN_CHECK_HOURS
+        )
+
+    async def run_scheduled_memory_cleanup(self):
+        """Scheduled background job to run tiered memory cleanup"""
+        try:
+            report = self.topic_history.run_auto_cleanup()
+            logger.info(
+                "🧹 Auto memory cleanup finished: topics=%d, tests=%d, vocab=%d, archive=%d",
+                report["topics_pruned"],
+                report["tests_pruned"],
+                report["items_expired"],
+                report["archive_compacted"],
+            )
+        except Exception as e:
+            logger.error("❌ Error during scheduled memory cleanup: %s", e)
 
     def _select_next_topic(self) -> dict:
         """
@@ -239,7 +264,8 @@ class EnglishBot:
             ]
 
             if eligible:
-                self.category_idx = cat_idx + 1
+                self.category_idx = (cat_idx + 1) % total_cats
+                self.topic_history.set_category_idx(self.category_idx)
                 selected_topic = random.choice(eligible)
                 return {
                     "category": cat_name,
@@ -252,7 +278,8 @@ class EnglishBot:
         self.topic_history.reset_cooldown()
 
         cat_name = CATEGORY_ROTATION[self.category_idx % total_cats]
-        self.category_idx += 1
+        self.category_idx = (self.category_idx + 1) % total_cats
+        self.topic_history.set_category_idx(self.category_idx)
         cat_data = TOPICS_DATA[cat_name]
         selected_topic = random.choice(cat_data["topics"])
         return {
@@ -262,7 +289,7 @@ class EnglishBot:
         }
 
     async def send_lesson(self):
-        """Generate and send a lesson to the channel with deep anti-repetition memory"""
+        """Generate and send a lesson to the channel with deep anti-repetition verification & retries"""
         try:
             logger.info("📚 Selecting next skill and generating lesson...")
 
@@ -273,16 +300,42 @@ class EnglishBot:
 
             logger.info(f"🎯 Target Skill: [{selected_category}] -> '{selected_topic}'")
 
-            memory_context = self.topic_history.get_lesson_memory_context(
-                category=selected_category,
-                topic=selected_topic
-            )
+            extra_forbidden = []
+            lesson_data = None
+            temps = [0.75, 0.85, 0.92]
 
-            lesson_data = await self.ai_client.generate_lesson(
-                topic=selected_topic,
-                category=selected_category,
-                memory_context=memory_context
-            )
+            for attempt in range(1, LESSON_MAX_RETRIES + 1):
+                memory_context = self.topic_history.get_lesson_memory_context(
+                    category=selected_category,
+                    topic=selected_topic,
+                    extra_forbidden=extra_forbidden
+                )
+                temp = temps[min(attempt - 1, len(temps) - 1)]
+
+                candidate = await self.ai_client.generate_lesson(
+                    topic=selected_topic,
+                    category=selected_category,
+                    memory_context=memory_context,
+                    temperature=temp
+                )
+
+                if not candidate:
+                    continue
+
+                lesson_data = candidate
+
+                # Don't retry if API is down and returned emergency fallback
+                if candidate.get("is_fallback"):
+                    logger.warning("⚠️ Emergency fallback lesson returned; skipping anti-repeat retries.")
+                    break
+
+                is_dup, overlap_items, reason = self.topic_history.check_lesson_duplication(candidate)
+                if not is_dup:
+                    logger.info(f"✅ Lesson passed anti-repetition check on attempt {attempt}/{LESSON_MAX_RETRIES}.")
+                    break
+
+                logger.warning(f"🔁 Duplicate/overlap detected on attempt {attempt}/{LESSON_MAX_RETRIES}: {reason}")
+                extra_forbidden.extend(overlap_items)
 
             if not lesson_data:
                 logger.error("❌ Failed to generate lesson data. Skipping post.")
@@ -299,12 +352,14 @@ class EnglishBot:
                 parse_mode='HTML'
             )
             if result.get('ok'):
-                self.topic_history.add_lesson_entry(
-                    topic=lesson_data.get('topic', selected_topic),
-                    content=lesson_data.get('content', ''),
-                    category=selected_category,
-                    target_items=lesson_data.get('target_items')
-                )
+                if not lesson_data.get("is_fallback"):
+                    self.topic_history.add_lesson_entry(
+                        topic=lesson_data.get('topic', selected_topic),
+                        content=lesson_data.get('content', ''),
+                        category=selected_category,
+                        target_items=lesson_data.get('target_items'),
+                        curriculum_topic=selected_topic
+                    )
                 self.post_count += 1
                 logger.info("✅ Lesson sent & registered in deep memory: %s (Post #%d)", lesson_data.get('topic'), self.post_count)
             else:
@@ -314,12 +369,33 @@ class EnglishBot:
             logger.error("❌ Error sending lesson: %s", e)
 
     async def send_test(self, mode: str = 'poll'):
-        """Generate and send an interactive test with anti-repetition memory"""
+        """Generate and send an interactive test with anti-repetition verification & retries"""
         try:
             logger.info("🧪 Generating test with memory context...")
 
-            memory_context = self.topic_history.get_test_memory_context()
-            test_data = await self.ai_client.generate_test(memory_context=memory_context)
+            extra_forbidden = []
+            test_data = None
+            temps = [0.75, 0.85, 0.92]
+
+            for attempt in range(1, TEST_MAX_RETRIES + 1):
+                memory_context = self.topic_history.get_test_memory_context(extra_forbidden=extra_forbidden)
+                temp = temps[min(attempt - 1, len(temps) - 1)]
+                candidate = await self.ai_client.generate_test(memory_context=memory_context, temperature=temp)
+                if not candidate:
+                    continue
+                test_data = candidate
+
+                if candidate.get("is_fallback"):
+                    break
+
+                is_dup, reason = self.topic_history.check_test_duplication(candidate)
+                if not is_dup:
+                    logger.info(f"✅ Quiz passed anti-repetition check on attempt {attempt}/{TEST_MAX_RETRIES}.")
+                    break
+
+                logger.warning(f"🔁 Duplicate quiz detected on attempt {attempt}/{TEST_MAX_RETRIES}: {reason}")
+                extra_forbidden.append(f"{candidate.get('question', '')} (Answer: {candidate.get('answer', '')})")
+
             if not test_data:
                 logger.error("❌ Failed to generate test data. Skipping post.")
                 return
@@ -536,21 +612,7 @@ class EnglishBot:
             query_id = callback_query['id']
             data = callback_query.get('data', '')
 
-            if data == "refresh_portfolio":
-                chat_id = callback_query['message']['chat']['id']
-                msg_id = callback_query['message']['message_id']
-                save_subscriber_chat_id(chat_id)
-                new_text, new_kb = format_portfolio_message()
-                await self.telegram.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=msg_id,
-                    text=new_text,
-                    parse_mode='HTML',
-                    reply_markup=new_kb
-                )
-                await self.telegram.answer_callback_query(query_id, "✅ Portfolio updated with live prices!")
-                return
-            elif data.startswith("testmode_"):
+            if data.startswith("testmode_"):
                 mode = data.split("_")[1]
                 chat_id = callback_query['message']['chat']['id']
                 self.testtime_state[chat_id] = {'step': 'topic', 'mode': mode}
@@ -647,6 +709,67 @@ class EnglishBot:
                             message['message_id'],
                             reply_markup
                         )
+            elif data.startswith("mem_"):
+                chat_id = callback_query['message']['chat']['id']
+                msg_id = callback_query['message']['message_id']
+
+                if data == "mem_softreset":
+                    self.topic_history.reset_cooldown()
+                    text_menu, kb = self._format_memory_menu()
+                    await self.telegram.edit_message_text(chat_id, msg_id, text_menu, parse_mode='HTML', reply_markup=kb)
+                    await self.telegram.answer_callback_query(query_id, "🔄 Topic cooldown cleared! Taught vocab preserved.", show_alert=True)
+
+                elif data == "mem_autoclean":
+                    report = self.topic_history.run_auto_cleanup(force=True)
+                    text_menu, kb = self._format_memory_menu()
+                    await self.telegram.edit_message_text(chat_id, msg_id, text_menu, parse_mode='HTML', reply_markup=kb)
+                    await self.telegram.answer_callback_query(
+                        query_id,
+                        f"🧹 Cleaned {report['total_cleaned']} old entries (topics: {report['topics_pruned']}, tests: {report['tests_pruned']}, vocab: {report['items_expired']}).",
+                        show_alert=True
+                    )
+
+                elif data == "mem_cleartests":
+                    cleared = self.topic_history.clear_tests_memory()
+                    text_menu, kb = self._format_memory_menu()
+                    await self.telegram.edit_message_text(chat_id, msg_id, text_menu, parse_mode='HTML', reply_markup=kb)
+                    await self.telegram.answer_callback_query(query_id, f"🗑️ Cleared {cleared} quiz records.", show_alert=True)
+
+                elif data == "mem_wipe_ask":
+                    confirm_kb = {
+                        'inline_keyboard': [
+                            [
+                                {'text': '✅ Yes, Wipe ALL Memory', 'callback_data': 'mem_wipe_confirm'},
+                                {'text': '❌ Cancel', 'callback_data': 'mem_cancel'},
+                            ]
+                        ]
+                    }
+                    await self.telegram.edit_message_text(
+                        chat_id,
+                        msg_id,
+                        "⚠️ <b>Confirm Full Memory Wipe</b>\n\n"
+                        "This will permanently erase:\n"
+                        "• All taught vocabulary, idioms, phrasal verbs & grammar rules\n"
+                        "• All lesson & quiz archives\n"
+                        "• Topic cooldown buffer & rotation index\n\n"
+                        "Are you sure you want to proceed?",
+                        parse_mode='HTML',
+                        reply_markup=confirm_kb
+                    )
+                    await self.telegram.answer_callback_query(query_id)
+
+                elif data == "mem_wipe_confirm":
+                    self.topic_history.reset_history(full_wipe=True)
+                    self.category_idx = 0
+                    text_menu, kb = self._format_memory_menu()
+                    await self.telegram.edit_message_text(chat_id, msg_id, text_menu, parse_mode='HTML', reply_markup=kb)
+                    await self.telegram.answer_callback_query(query_id, "⚠️ Full memory wipe completed!", show_alert=True)
+
+                elif data == "mem_cancel":
+                    text_menu, kb = self._format_memory_menu()
+                    await self.telegram.edit_message_text(chat_id, msg_id, text_menu, parse_mode='HTML', reply_markup=kb)
+                    await self.telegram.answer_callback_query(query_id, "Cancelled.")
+
             elif data.startswith("test_answer_"):
                 await self.telegram.answer_callback_query(
                     query_id,
@@ -654,6 +777,49 @@ class EnglishBot:
                 )
         except Exception as e:
             logger.error("❌ Error handling callback: %s", e)
+
+    def _format_memory_menu(self) -> tuple[str, dict]:
+        """Build Telegram memory dashboard text and interactive management keyboard."""
+        stats = self.topic_history.get_stats()
+        last_clean = stats.get("last_cleanup_at")
+        last_clean_str = last_clean[:16].replace("T", " ") if last_clean else "Never yet"
+
+        text = f"""🧠 <b>Memory & Anti-Repetition Manager</b>
+
+📦 <b>Active Blocked Items:</b> <b>{stats['unique_items_taught']}</b>
+  ├ 🔤 Vocabulary: <b>{stats['vocabulary_count']}</b>
+  ├ 🔗 Phrasal Verbs: <b>{stats['phrasal_verbs_count']}</b>
+  ├ 💬 Idioms: <b>{stats['idioms_count']}</b>
+  ├ 📐 Grammar: <b>{stats['grammar_rules_count']}</b>
+  ├ 🤝 Collocations: <b>{stats['collocations_count']}</b>
+  └ ⚠️ Confused Pairs: <b>{stats['mistakes_count']}</b>
+
+📚 <b>Archived Lessons:</b> <b>{stats['total_lessons']}</b>
+🧪 <b>Archived Quizzes:</b> <b>{stats['total_tests']}</b>
+⏳ <b>Topic Cooldown:</b> <b>{stats['topics_in_cooldown']} / {stats['cooldown_limit']}</b>
+
+━━━━━━━━━━━━━━━━━━━━━
+🧹 <b>Auto Memory Cleaner (Daily Check)</b>
+• Topic Cooldown TTL: <b>{stats['topic_ttl_days']} days</b>
+• Quiz Memory TTL: <b>{stats['test_ttl_days']} days</b>
+• Vocab/Idiom Block TTL: <b>{stats['vocab_ttl_days']} days</b>
+• Cleanups Run: <b>{stats['cleanup_count']}</b> (Last: <code>{last_clean_str}</code>)
+
+Choose an action below:"""
+
+        keyboard = {
+            'inline_keyboard': [
+                [
+                    {'text': '🔄 Soft Reset (Topics)', 'callback_data': 'mem_softreset'},
+                    {'text': '🧹 Run Auto-Cleaner', 'callback_data': 'mem_autoclean'},
+                ],
+                [
+                    {'text': '🗑️ Clear Quiz Memory', 'callback_data': 'mem_cleartests'},
+                    {'text': '⚠️ Full Wipe All', 'callback_data': 'mem_wipe_ask'},
+                ],
+            ]
+        }
+        return text, keyboard
 
     async def handle_message(self, message: dict):
         """Handle incoming messages"""
@@ -711,47 +877,49 @@ Use /help for commands. 📋"""
                 help_text = """📋 <b>Bot Commands</b>
 
 /start — 🌟 Welcome message
-/portfolio — 📊 View crypto trading portfolio & P&L
-/status — 📈 Bot statistics
+/status — 📈 Bot & memory statistics
 /lesson — 📚 Get a lesson now
 /test — 🧪 Get a test now
 /testtime — 📚 Generate 10 tests for a topic
 /model — 🤖 Change AI model
-/reset — 🔄 Reset topic history
+/memory — 🧠 Manage & clear memory (interactive)
+/clearmemory — 🧹 Open memory cleaner menu
+/reset — 🔄 Soft reset topic cooldown
+/resetall — ⚠️ Full memory wipe
 
 ⏰ <b>Schedule</b>
 📚 • Lessons: every 4 hours (6/day)
 🧪 • Tests: every 12 hours (2/day)
-📊 • Trading: real-time 1h LuxAlgo signals
+🧹 • Auto Memory Cleaner: daily (14d topics / 45d quizzes / 90d vocab)
 
 💡 <b>Tips</b>
 💾 • Save posts for later review
-👆 • Participate in tests
-📊 • Use /portfolio to check real-time crypto positions!"""
+👆 • Participate in tests"""
                 await self.telegram.send_message(chat_id, help_text, parse_mode='HTML')
 
-            elif text in ('/portfolio', '/trade', '/crypto'):
-                save_subscriber_chat_id(chat_id)
-                msg_text, reply_markup = format_portfolio_message()
+            elif text in ('/memory', '/clearmemory'):
+                menu_text, menu_kb = self._format_memory_menu()
                 await self.telegram.send_message(
                     chat_id,
-                    msg_text,
+                    menu_text,
                     parse_mode='HTML',
-                    reply_markup=reply_markup
+                    reply_markup=menu_kb
                 )
 
             elif text == '/status':
                 stats = self.topic_history.get_stats()
                 next_cat = CATEGORY_ROTATION[self.category_idx % len(CATEGORY_ROTATION)]
+                last_clean = stats.get("last_cleanup_at")
+                last_clean_str = last_clean[:16].replace("T", " ") if last_clean else "Pending"
                 status = f"""📊 <b>Bot & Memory Status</b>
 
-📚 Lessons Posted: <b>{self.post_count}</b>
-🧪 Quizzes Posted: <b>{self.test_count}</b>
-🧠 Detailed Lesson Records: <b>{stats['total_lessons']}</b>
+📚 Lessons Posted (session): <b>{self.post_count}</b>
+🧪 Quizzes Posted (session): <b>{self.test_count}</b>
+🧠 Archived Lessons: <b>{stats['total_lessons']}</b> | Quizzes: <b>{stats['total_tests']}</b>
 
 ━━━━━━━━━━━━━━━━━━━━━
 🧠 <b>Deep Anti-Repetition Memory:</b>
-• 📦 Unique Items Taught: <b>{stats['unique_items_taught']}</b>
+• 📦 Unique Items Blocked: <b>{stats['unique_items_taught']}</b>
   ├ 🔤 Vocabulary Words: <b>{stats['vocabulary_count']}</b>
   ├ 🔗 Phrasal Verbs: <b>{stats['phrasal_verbs_count']}</b>
   ├ 💬 Idioms & Phrases: <b>{stats['idioms_count']}</b>
@@ -759,12 +927,14 @@ Use /help for commands. 📋"""
   ├ 🤝 Collocations: <b>{stats['collocations_count']}</b>
   └ ⚠️ Confused Pairs: <b>{stats['mistakes_count']}</b>
 
-🔄 <b>Topic Cooldown Buffer:</b>
+🔄 <b>Topic Cooldown & Auto-Cleaner:</b>
 • ⏳ Active in Cooldown: <b>{stats['topics_in_cooldown']} / {stats['cooldown_limit']}</b>
 • 📚 Total Curriculum Topics: <b>120+ across 10 categories</b>
 • 🎯 Next Target Skill: <b>{next_cat}</b>
+• 🧹 Auto-Cleaner: <b>{stats['topic_ttl_days']}d</b> topics / <b>{stats['test_ttl_days']}d</b> quizzes / <b>{stats['vocab_ttl_days']}d</b> vocab
+• ⏱️ Last Cleanup: <code>{last_clean_str}</code>
 
-🟢 Bot is running smoothly & scheduled!"""
+🟢 Bot is running smoothly & scheduled! Use /memory to manage or clear memory."""
                 await self.telegram.send_message(chat_id, status, parse_mode='HTML')
 
             elif text == '/lesson':
@@ -838,6 +1008,7 @@ Use /help for commands. 📋"""
 
             elif text == '/resetall':
                 self.topic_history.reset_history(full_wipe=True)
+                self.category_idx = 0
                 await self.telegram.send_message(chat_id, "⚠️ <b>Full memory wipe completed!</b> All history and taught item registers have been reset.", parse_mode='HTML')
 
         except Exception as e:
@@ -853,6 +1024,9 @@ async def main():
         return
 
     bot = EnglishBot()
+
+    # Run startup memory hygiene check
+    bot.topic_history.run_auto_cleanup()
 
     # Start scheduler
     await bot.start_scheduler()
