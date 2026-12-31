@@ -5,7 +5,64 @@ proper markdown-to-HTML conversion, and clean hashtags.
 """
 
 import html
+from html.parser import HTMLParser
 import re
+
+
+ALLOWED_TELEGRAM_TAGS = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "a"}
+
+
+class _TelegramHTMLSanitizer(HTMLParser):
+    """Guarantees valid, properly nested Telegram HTML with zero unmatched/overlapping tags."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.out = []
+        self.stack = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t not in ALLOWED_TELEGRAM_TAGS:
+            return
+        if t == "a":
+            href = next((v for k, v in attrs if k.lower() == "href" and v), None)
+            if not href:
+                return
+            self.out.append(f'<a href="{html.escape(href, quote=True)}">')
+        else:
+            self.out.append(f"<{t}>")
+        self.stack.append(t)
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t not in ALLOWED_TELEGRAM_TAGS or t not in self.stack:
+            return
+        # Close any inner tags opened after `t`, close `t`, then reopen the inner tags
+        reopen = []
+        while self.stack:
+            top = self.stack.pop()
+            self.out.append(f"</{top}>")
+            if top == t:
+                break
+            if top != "a":
+                reopen.append(top)
+        for r in reversed(reopen):
+            self.out.append(f"<{r}>")
+            self.stack.append(r)
+
+    def handle_data(self, data):
+        self.out.append(data)
+
+    def handle_entityref(self, name):
+        self.out.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.out.append(f"&#{name};")
+
+    def get_html(self) -> str:
+        while self.stack:
+            self.out.append(f"</{self.stack.pop()}>")
+        return "".join(self.out)
 
 
 class PostFormatter:
@@ -17,28 +74,38 @@ class PostFormatter:
         return html.escape(text, quote=False)
 
     @staticmethod
+    def sanitize_telegram_html(text: str) -> str:
+        """Repair any overlapping or unclosed HTML tags so Telegram never rejects with HTTP 400."""
+        if not text:
+            return ""
+        parser = _TelegramHTMLSanitizer()
+        parser.feed(text)
+        parser.close()
+        return parser.get_html()
+
+    @staticmethod
     def markdown_to_html(text: str) -> str:
-        """Convert standard markdown syntax into Telegram HTML tags"""
+        """Convert standard markdown syntax into valid, properly nested Telegram HTML tags."""
         if not text:
             return ""
 
         # Code blocks: ```code```
-        text = re.sub(r'```(.*?)```', r'<pre>\1</pre>', text, flags=re.DOTALL)
+        text = re.sub(r'```(?:\w+\n)?(.*?)```', r'<pre>\1</pre>', text, flags=re.DOTALL)
 
         # Inline code: `code`
         text = re.sub(r'`([^`\n]+)`', r'<code>\1</code>', text)
 
-        # Bold: **text** or __text__
-        text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text, flags=re.DOTALL)
-        text = re.sub(r'__(.+?)__', r'<b>\1</b>', text, flags=re.DOTALL)
+        # Bold: **text** or __text__ (single-line only to prevent cross-line tag collisions)
+        text = re.sub(r'\*\*([^*\n]+?)\*\*', r'<b>\1</b>', text)
+        text = re.sub(r'(?<!\w)__([^_\n]+?)__(?!\w)', r'<b>\1</b>', text)
 
         # Italic: _text_ (ensure not surrounded by alphanumeric characters)
-        text = re.sub(r'(?<!\w)_([^\_\n]+?)_(?!\w)', r'<i>\1</i>', text)
+        text = re.sub(r'(?<!\w)_([^_\n]+?)_(?!\w)', r'<i>\1</i>', text)
 
         # Single asterisk italic: *text* (must not conflict with bullet points)
-        text = re.sub(r'(?<!\*)\*([^\*\s\n][^\*\n]*?)\*(?!\*)', r'<i>\1</i>', text)
+        text = re.sub(r'(?<!\*)\*([^*\s\n][^*\n]*?)\*(?!\*)', r'<i>\1</i>', text)
 
-        return text
+        return PostFormatter.sanitize_telegram_html(text)
 
     @staticmethod
     def _clean_hashtag(text: str) -> str:

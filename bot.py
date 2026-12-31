@@ -98,18 +98,32 @@ class TelegramAPI:
         return await asyncio.to_thread(do_req)
 
     async def send_message(self, chat_id: str, text: str, parse_mode: str = 'HTML', reply_markup: dict = None, disable_web_page_preview: bool = True) -> dict:
-        """Send a message to a chat"""
+        """Send a message to a chat (auto-falls back to plain text if Telegram rejects HTML entities)"""
         data = {
             'chat_id': chat_id,
-            'text': text,
-            'parse_mode': parse_mode,
+            'text': text[:4096],
             'disable_web_page_preview': disable_web_page_preview
         }
+        if parse_mode:
+            data['parse_mode'] = parse_mode
 
         if reply_markup:
             data['reply_markup'] = reply_markup
 
-        return await self._make_request('sendMessage', data, timeout=35, retries=3)
+        res = await self._make_request('sendMessage', data, timeout=35, retries=3)
+        if not res.get('ok') and parse_mode == 'HTML' and '400' in str(res.get('error', '')):
+            import re
+            logger.warning("⚠️ Telegram rejected HTML formatting; retrying as plain text...")
+            plain_text = re.sub(r'<[^>]+>', '', text)[:4096]
+            fallback_data = {
+                'chat_id': chat_id,
+                'text': plain_text,
+                'disable_web_page_preview': disable_web_page_preview,
+            }
+            if reply_markup:
+                fallback_data['reply_markup'] = reply_markup
+            res = await self._make_request('sendMessage', fallback_data, timeout=35, retries=3)
+        return res
 
     async def get_updates(self, offset: int = None, limit: int = 100) -> dict:
         """Get updates from Telegram"""
