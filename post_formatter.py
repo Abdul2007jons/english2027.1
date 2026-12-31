@@ -119,25 +119,9 @@ class PostFormatter:
 
     @staticmethod
     def format_lesson(lesson_data: dict) -> str:
-        """Format an educational lesson with premium visual hierarchy and hashtags"""
+        """Format an educational lesson with clean, minimal visual hierarchy (no hashtags/clutter)"""
         topic = lesson_data.get('topic', '📚 English Lesson')
         content = lesson_data.get('content', '')
-        specific_tags = lesson_data.get('tags', [])
-        general_tags = lesson_data.get('general_tags', ['#LearnEnglish', '#EnglishTips'])
-
-        # Prepare hashtags
-        all_tags = []
-        if specific_tags:
-            all_tags.extend(specific_tags[:3])
-        else:
-            all_tags.append("#" + PostFormatter._clean_hashtag(topic))
-
-        if general_tags:
-            for gt in general_tags[:3]:
-                if gt not in all_tags:
-                    all_tags.append(gt)
-
-        hashtags_str = " ".join(all_tags)
 
         # Convert markdown styling
         topic_escaped = PostFormatter.escape_html(topic)
@@ -153,9 +137,7 @@ class PostFormatter:
 
 ━━━━━━━━━━━━━━━━━━━━━
 💡 <i>Save this post so you don't lose it!</i>
-⏰ <i>New bite-sized lessons every 4 hours!</i>
 
-🏷️ {hashtags_str}
 
 ✅ <b>Follow us:</b>
 |<a href="https://t.me/+QxanmBn5JImTJfQe">Telegram</a> | <a href="https://instagram.com/englishnativetv?igshid=ZDdkNTZiNTM=">Instagram</a> | <a href="https://m.youtube.com/@englishnativetv/videos">YouTube</a>"""
@@ -164,9 +146,8 @@ class PostFormatter:
 
     @staticmethod
     def format_test(test_data: dict) -> str:
-        """Format an interactive quiz question for Telegram"""
+        """Format an interactive quiz question for Telegram (clean, no hashtags)"""
         question = test_data.get('question', 'Do you .... here? 🤔')
-        category = test_data.get('category', 'English Quiz')
 
         question_escaped = PostFormatter.escape_html(question)
         question_formatted = PostFormatter.markdown_to_html(question_escaped)
@@ -179,7 +160,6 @@ class PostFormatter:
 ━━━━━━━━━━━━━━━━━━━━━
 👇 <b>Tap your answer below:</b>
 
-🏷️ #EnglishQuiz #TestYourEnglish #LearnEnglish
 
 ✅ <b>Follow us:</b>
 |<a href="https://t.me/+QxanmBn5JImTJfQe">Telegram</a> | <a href="https://instagram.com/englishnativetv?igshid=ZDdkNTZiNTM=">Instagram</a> | <a href="https://m.youtube.com/@englishnativetv/videos">YouTube</a>"""
@@ -188,7 +168,7 @@ class PostFormatter:
 
     @staticmethod
     def format_answer_reveal(test_data: dict) -> str:
-        """Format the answer reveal and explanation message"""
+        """Format the answer reveal and explanation message (clean, no hashtags)"""
         question = test_data.get('question', '')
         answer = test_data.get('answer', '')
         explanation = test_data.get('explanation', '')
@@ -215,9 +195,8 @@ class PostFormatter:
 {explanation_formatted}
 
 ━━━━━━━━━━━━━━━━━━━━━
-🤔 <i>Did you get it right? Keep practicing daily! 📚</i>
+💡 <i>Save this post so you don't lose it!</i>
 
-🏷️ #QuizAnswer #EnglishGrammar #DailyEnglish
 
 ✅ <b>Follow us:</b>
 |<a href="https://t.me/+QxanmBn5JImTJfQe">Telegram</a> | <a href="https://instagram.com/englishnativetv?igshid=ZDdkNTZiNTM=">Instagram</a> | <a href="https://m.youtube.com/@englishnativetv/videos">YouTube</a>"""

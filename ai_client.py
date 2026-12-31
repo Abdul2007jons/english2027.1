@@ -69,55 +69,49 @@ class AIClient:
 "{topic}"
 {memory_block}
 YOUR MISSION:
-Deliver a comprehensive, ultra-engaging, bite-sized English lesson about this topic. It must sound natural, modern, and practical—the way native speakers actually talk and write.
+Deliver a crisp, ultra-engaging, bite-sized English lesson about this topic. It must sound natural, modern, and practical—the way native speakers actually talk and write.
 
 STRICT VISUAL STRUCTURE & CONTENT REQUIREMENTS:
 
-1. TOPIC_TITLE: A catchy, polished title with 1-2 relevant emojis (e.g. 🚀 Master Precision Adjectives).
-2. TARGET_ITEMS: A comma-separated list of the exact 3 specific words, idioms, or grammar rules taught in this lesson (e.g., ecstatic, petrified, furious).
-3. LESSON BODY:
-   - 🎯 **The Hook**: 1-2 engaging sentences explaining the real-world context, why this matters, or a common misconception learners make.
-   - 📚 **3 Distinct Core Teachings**:
-     Present exactly 3 clear items, each structured as follows:
+1. TOPIC_TITLE: A catchy, polished title with 1 relevant emoji (e.g. 🎭 Master Precise Emotion Vocabulary).
+2. TARGET_ITEMS: A comma-separated list of the exact 3 specific words, idioms, or grammar rules taught in this lesson (e.g., Exhilarated, Devastated, Apprehensive).
+3. LESSON BODY (START DIRECTLY with the first bullet item — NO intro/hook, NO "3 Distinct Core Teachings" heading, NO "Your Turn" / challenge section):
+   - Present exactly 3 clear bullet items separated by a blank line, each structured as follows:
      • **[Target Word / Phrase / Rule]** — Clear, punchy definition or meaning.
-       ✍️ Contextual example sentence using Markdown italics `_like this_`.
-       ❌ **Don't say:** `_Common learner mistake_`
-       ✅ **Instead say:** `_Natural native phrasing_`
-   - 💡 **Pro Tip & Memory Hack**: A clever mnemonic, nuance, formality level (Casual vs Formal), or preposition trap starting with 💡 or 🔥.
-   - 💬 **Your Turn (Challenge)**: A short fill-in-the-blank or challenge question encouraging learners to practice (e.g. "Complete this sentence in the comments: _..._ 👇").
+       ✍️ _Contextual example sentence using Markdown italics._ (add 1 fitting emoji at the end)
+       ❌ **Don't say:** _Common learner mistake_
+       ✅ **Instead say:** _Natural native phrasing_
+   - Then a blank line followed by:
+     💡 **Pro Tip & Memory Hack:**
+     A short, clever mnemonic, collocation rule, formality nuance, or preposition tip (2-3 concise lines max).
 
 CRITICAL RULES:
 - 100% ENGLISH ONLY: No Russian, Uzbek, Chinese, or other translations under any circumstances.
-- FORMATTING: Use Markdown `**bold**` for key terms and `_italics_` for example sentences and dialogues.
-- VISUAL ELEGANCE: Use tasteful emojis (🎯, 📚, ✍️, ✅, ❌, 💡, 💬) at the start of sections to create a clean, modern Telegram post layout.
+- NO HOOK, NO SECTION HEADING BEFORE BULLETS, NO "YOUR TURN" / CHALLENGE, NO HASHTAGS.
+- FORMATTING: Use Markdown `**bold**` for key terms and `_italics_` for example sentences. Never nest or overlap bold and italic markers.
 - ANTI-REPETITION: Never repeat words, idioms, or rules from the forbidden list in the memory block.
 
 Format your response EXACTLY like this (do NOT use square brackets in your output):
-TOPIC_TITLE: 🚀 Master Precision Adjectives
-TARGET_ITEMS: Ecstatic, Petrified, Furious
+TOPIC_TITLE: 🎭 Master Precise Emotion Vocabulary
+TARGET_ITEMS: Exhilarated, Devastated, Apprehensive
 LESSON:
-🎯 **The Hook**: Stop relying on 'very' to express strong emotions!
-📚 **3 Distinct Core Teachings**:
-• **Ecstatic** — Overwhelmingly happy and joyful.
-  ✍️ _She was ecstatic when she received her university acceptance letter._ 🎓
-  ❌ **Don't say:** _She was very happy about the letter._
-  ✅ **Instead say:** _She was utterly ecstatic!_
+• **Exhilarated** — Feeling intensely happy, animated, and full of energy.
+  ✍️ _She felt exhilarated after crossing the marathon finish line._ 🏁
+  ❌ **Don't say:** _She was very happy after the race._
+  ✅ **Instead say:** _She was absolutely exhilarated!_
 
-• **Petrified** — So frightened that you are unable to move.
-  ✍️ _Mark stood petrified as the thunderstorm shook the building._ ⚡
-  ❌ **Don't say:** _He was very, very scared._
-  ✅ **Instead say:** _He was petrified!_
+• **Devastated** — Profoundly shocked and upset, often by a loss or major disappointment.
+  ✍️ _He was devastated when his startup failed to secure funding._ 💼
+  ❌ **Don't say:** _He was very sad about the funding._
+  ✅ **Instead say:** _He was utterly devastated._
 
-• **Furious** — Extremely angry and enraged.
-  ✍️ _The manager was furious about the missed delivery deadline._ ⏰
-  ❌ **Don't say:** _He was very angry with the team._
-  ✅ **Instead say:** _He was absolutely furious!_
+• **Apprehensive** — Anxious or fearful that something bad will happen.
+  ✍️ _We were apprehensive about the upcoming product launch._ 🚀
+  ❌ **Don't say:** _We were very nervous about the launch._
+  ✅ **Instead say:** _We were deeply apprehensive._
 
 💡 **Pro Tip & Memory Hack:**
-Notice the collocations! We pair these extreme adjectives with 'utterly' or 'absolutely', NEVER with 'very' (e.g. absolutely ecstatic ✅, very ecstatic ❌). 🔥
-
-💬 **Your Turn:**
-Which word best describes how you feel right before a big job interview? Write a sentence below! 👇"""
+Pair these extreme adjectives with strong adverbs — _absolutely, utterly, deeply_ — never with "very." 🔥 Mnemonic: **Exhilarate** → "ex-hilar-ate" (to make lively), **Devastate** → "lay waste," **Apprehend** → "grasp fear." """
 
         messages = [
             {
@@ -365,10 +359,14 @@ JSON format:
             if c and c.lower() not in ("item1", "item2", "item3", "[item1", "item2]"):
                 clean_target_items.append(c)
 
-        # Clean lesson body: drop any accidental model self-talk before the hook
-        hook_match = re.search(r"(🎯|📚|•|\*\*The Hook\*\*|\*\*1\.)", lesson_body)
-        if hook_match:
-            lesson_body = lesson_body[hook_match.start():].strip()
+        # Clean lesson body: start directly at the first bullet item (drop any hook/heading)
+        bullet_match = re.search(r"(^|\n)\s*•\s*", lesson_body)
+        if bullet_match:
+            lesson_body = lesson_body[bullet_match.start():].strip()
+
+        # Drop any trailing "Your Turn" / challenge section or hashtags if the model added them
+        lesson_body = re.split(r"\n\s*💬\s*\*\*Your Turn", lesson_body, maxsplit=1)[0].strip()
+        lesson_body = re.sub(r"\n\s*🏷️.*$", "", lesson_body, flags=re.MULTILINE).strip()
 
         # If model returned no target items or literal placeholders, auto-extract from lesson body
         if not clean_target_items:
@@ -434,28 +432,25 @@ JSON format:
         """High-value emergency fallback lesson if all APIs fail"""
         topic_title = topic or "💡 Power Words: Replace 'Very Tired'"
         body = (
-            "🎯 Tired of saying 'very tired' in every conversation? Native speakers use rich, "
-            "precise adjectives to express their energy levels with style! ✨\n\n"
-            "📚 **3 High-Impact Swaps:**\n\n"
             "• **Exhausted** — Completely drained of physical or mental energy.\n"
             "  ✍️ _After running the 10km marathon, Sarah was utterly exhausted._ 🏃‍♀️\n"
             "  ❌ **Don't say:** _I am very, very, very tired from the run._\n"
             "  ✅ **Instead say:** _I'm completely exhausted!_\n\n"
             "• **Drained** — Emotionally or mentally fatigued, often after stress.\n"
             "  ✍️ _A full day of back-to-back client meetings left the team feeling drained._ 💼\n"
-            "  💡 Use 'drained' when mental stress saps your energy.\n\n"
+            "  ❌ **Don't say:** _I feel very mentally tired after meetings._\n"
+            "  ✅ **Instead say:** _I feel completely drained after meetings._\n\n"
             "• **Worn out** — Exhausted from prolonged physical work or daily grind.\n"
             "  ✍️ _He looked worn out after renovating his kitchen all weekend._ 🛠️\n"
-            "  💡 Great for casual everyday chats with friends.\n\n"
+            "  ❌ **Don't say:** _He was very tired from working all weekend._\n"
+            "  ✅ **Instead say:** _He looked completely worn out!_\n\n"
             "💡 **Pro Tip & Memory Hack:**\n"
-            "Think of a battery 🪫: 'Tired' is 30% battery, but 'Exhausted' is 1%! Reserve these words "
-            "for when you truly need strong emphasis without using 'very'. 🔥\n\n"
-            "💬 **Your Turn:**\n"
-            "Which of these words best describes you on Friday evening? Drop it below! 👇"
+            "Think of a battery 🪫: 'Tired' is 30% battery, but 'Exhausted' is 1%! Pair these extreme adjectives "
+            "with _completely_ or _utterly_ — never with 'very.' 🔥"
         )
         return {
             "type": "lesson",
-            "topic": f"🌟 {topic_title}",
+            "topic": topic_title,
             "category": "Vocabulary",
             "target_items": ["Exhausted", "Drained", "Worn out"],
             "content": body,
