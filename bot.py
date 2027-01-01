@@ -199,6 +199,9 @@ class EnglishBot:
         self.topic_history = TopicHistory()
         self.formatter = PostFormatter()
         self.scheduler = AsyncIOScheduler()
+        # Scheduled jobs and manual commands can overlap while Telegram is responding.
+        self._lesson_lock = asyncio.Lock()
+        self._quiz_lock = asyncio.Lock()
         self.post_count = 0
         self.test_count = 0
         self.current_test = None
@@ -303,7 +306,11 @@ class EnglishBot:
         }
 
     async def send_lesson(self):
-        """Generate and send a lesson to the channel with deep anti-repetition verification & retries"""
+        """Serialize topic selection through recording for concurrent lesson requests."""
+        async with self._lesson_lock:
+            await self._generate_and_send_lesson()
+
+    async def _generate_and_send_lesson(self):
         try:
             logger.info("📚 Selecting next skill and generating lesson...")
 
@@ -315,7 +322,6 @@ class EnglishBot:
             logger.info(f"🎯 Target Skill: [{selected_category}] -> '{selected_topic}'")
 
             extra_forbidden = []
-            lesson_data = None
             temps = [0.75, 0.85, 0.92]
 
             for attempt in range(1, LESSON_MAX_RETRIES + 1):
@@ -333,26 +339,19 @@ class EnglishBot:
                     temperature=temp
                 )
 
-                if not candidate:
+                if not candidate or not candidate.get("content", "").strip():
                     continue
-
-                lesson_data = candidate
-
-                # Don't retry if API is down and returned emergency fallback
-                if candidate.get("is_fallback"):
-                    logger.warning("⚠️ Emergency fallback lesson returned; skipping anti-repeat retries.")
-                    break
 
                 is_dup, overlap_items, reason = self.topic_history.check_lesson_duplication(candidate)
                 if not is_dup:
+                    lesson_data = candidate
                     logger.info(f"✅ Lesson passed anti-repetition check on attempt {attempt}/{LESSON_MAX_RETRIES}.")
                     break
 
                 logger.warning(f"🔁 Duplicate/overlap detected on attempt {attempt}/{LESSON_MAX_RETRIES}: {reason}")
                 extra_forbidden.extend(overlap_items)
-
-            if not lesson_data:
-                logger.error("❌ Failed to generate lesson data. Skipping post.")
+            else:
+                logger.warning("No fresh lesson after %d attempts. Skipping post.", LESSON_MAX_RETRIES)
                 return
 
             lesson_data['tags'] = selected_tags
@@ -366,14 +365,16 @@ class EnglishBot:
                 parse_mode='HTML'
             )
             if result.get('ok'):
-                if not lesson_data.get("is_fallback"):
-                    self.topic_history.add_lesson_entry(
-                        topic=lesson_data.get('topic', selected_topic),
-                        content=lesson_data.get('content', ''),
-                        category=selected_category,
-                        target_items=lesson_data.get('target_items'),
-                        curriculum_topic=selected_topic
-                    )
+                # An emergency vocabulary lesson did not teach the requested topic.
+                fallback = lesson_data.get("is_fallback")
+                title = lesson_data.get("topic") or selected_topic
+                self.topic_history.add_lesson_entry(
+                    topic=title,
+                    content=lesson_data["content"],
+                    category=lesson_data.get("category") or selected_category,
+                    target_items=lesson_data.get("target_items"),
+                    curriculum_topic=title if fallback else selected_topic,
+                )
                 self.post_count += 1
                 logger.info("✅ Lesson sent & registered in deep memory: %s (Post #%d)", lesson_data.get('topic'), self.post_count)
             else:
@@ -382,188 +383,125 @@ class EnglishBot:
         except Exception as e:
             logger.error("❌ Error sending lesson: %s", e)
 
+    @staticmethod
+    def _valid_quiz(candidate: dict) -> bool:
+        """Require a question, a correct answer and two distractors before checking memory."""
+        if not isinstance(candidate, dict) or not isinstance(candidate.get('incorrect'), list):
+            return False
+        fields = [candidate.get('question'), candidate.get('answer'), *candidate['incorrect']]
+        return len(fields) == 4 and all(isinstance(v, str) and v.strip() for v in fields)
+
     async def send_test(self, mode: str = 'poll'):
         """Generate and send an interactive test with anti-repetition verification & retries"""
         try:
             logger.info("🧪 Generating test with memory context...")
 
             extra_forbidden = []
-            test_data = None
             temps = [0.75, 0.85, 0.92]
 
             for attempt in range(1, TEST_MAX_RETRIES + 1):
                 memory_context = self.topic_history.get_test_memory_context(extra_forbidden=extra_forbidden)
                 temp = temps[min(attempt - 1, len(temps) - 1)]
                 candidate = await self.ai_client.generate_test(memory_context=memory_context, temperature=temp)
-                if not candidate:
+                if not self._valid_quiz(candidate):
                     continue
-                test_data = candidate
 
-                if candidate.get("is_fallback"):
-                    break
-
-                is_dup, reason = self.topic_history.check_test_duplication(candidate)
-                if not is_dup:
-                    logger.info(f"✅ Quiz passed anti-repetition check on attempt {attempt}/{TEST_MAX_RETRIES}.")
-                    break
+                async with self._quiz_lock:
+                    is_dup, reason = self.topic_history.check_test_duplication(candidate)
+                    if not is_dup:
+                        await self._publish_quiz(candidate, mode)
+                        return
 
                 logger.warning(f"🔁 Duplicate quiz detected on attempt {attempt}/{TEST_MAX_RETRIES}: {reason}")
                 extra_forbidden.append(f"{candidate.get('question', '')} (Answer: {candidate.get('answer', '')})")
 
-            if not test_data:
-                logger.error("❌ Failed to generate test data. Skipping post.")
-                return
-
-            self.current_test = test_data
-
-            if mode == 'poll':
-                options = [test_data['answer']] + test_data.get('incorrect', [])
-                random.shuffle(options)
-                correct_idx = options.index(test_data['answer'])
-
-                question = test_data.get('question', 'Test Question')
-                explanation = test_data.get('explanation', '')
-
-                result = await self.telegram.send_poll(
-                    chat_id=self.channel_id,
-                    question=question,
-                    options=options,
-                    type='quiz',
-                    correct_option_id=correct_idx,
-                    explanation=explanation,
-                    explanation_parse_mode='HTML'
-                )
-                if result.get('ok'):
-                    self.test_message_id = result['result']['message_id']
-                    self.test_count += 1
-                    self.topic_history.add_test_entry("Quiz", test_data.get('question', ''), test_data.get('answer', ''))
-                    logger.info("✅ Poll Test sent (Test #%d)", self.test_count)
-                else:
-                    logger.error("❌ Failed to send poll test: %s", result)
-            else:
-                formatted_post = self.formatter.format_test(test_data)
-                options = [test_data['answer']] + test_data.get('incorrect', [])
-                random.shuffle(options)
-
-                test_id = str(uuid.uuid4())
-                correct_idx = options.index(test_data['answer'])
-
-                self.active_tests[test_id] = {
-                    'options': options,
-                    'correct_idx': correct_idx,
-                    'votes': {},
-                    'counts': {i: 0 for i in range(len(options))},
-                    'explanation': test_data.get('explanation', '')
-                }
-
-                keyboard_buttons = []
-                for i, opt in enumerate(options):
-                    keyboard_buttons.append({'text': f'{opt}'.strip(), 'callback_data': f'testvote_{test_id}_{i}'})
-
-                inline_keyboard = []
-                if len(keyboard_buttons) >= 2:
-                    inline_keyboard.append([keyboard_buttons[0], keyboard_buttons[1]])
-                    if len(keyboard_buttons) > 2:
-                        inline_keyboard.append(keyboard_buttons[2:])
-                else:
-                    inline_keyboard.append(keyboard_buttons)
-
-                reply_markup = {'inline_keyboard': inline_keyboard}
-
-                result = await self.telegram.send_message(
-                    chat_id=self.channel_id,
-                    text=formatted_post,
-                    parse_mode='HTML',
-                    reply_markup=reply_markup
-                )
-                if result.get('ok'):
-                    self.test_message_id = result['result']['message_id']
-                    self.test_count += 1
-                    self.topic_history.add_test_entry("Quiz", test_data.get('question', ''), test_data.get('answer', ''))
-                    logger.info("✅ Test sent (Test #%d)", self.test_count)
-                else:
-                    logger.error("❌ Failed to send test: %s", result)
+            logger.warning("No fresh quiz after %d attempts. Skipping post.", TEST_MAX_RETRIES)
 
         except Exception as e:
             logger.error("❌ Error sending test: %s", e)
 
-    async def generate_and_send_batch_tests(self, topic: str, mode: str = 'inline'):
-        """Generate and send 10 tests for a given topic"""
-        try:
-            logger.info(f"🧪 Generating 10 tests for topic: {topic} (Mode: {mode})...")
+    async def _publish_quiz(self, test_data: dict, mode: str, batch_topic: str | None = None) -> bool:
+        """Send a checked question while holding the quiz lock. Commit only on success."""
+        options = [test_data['answer']] + test_data['incorrect']
+        random.shuffle(options)
+        correct_idx = options.index(test_data['answer'])
+        explanation = test_data.get('explanation', '')
 
+        if mode == 'poll':
+            result = await self.telegram.send_poll(
+                chat_id=self.channel_id,
+                question=test_data['question'],
+                options=options,
+                type='quiz',
+                correct_option_id=correct_idx,
+                explanation=explanation,
+                explanation_parse_mode='HTML'
+            )
+        else:
+            test_id = str(uuid.uuid4())
+            buttons = [
+                {'text': opt.strip(), 'callback_data': f'testvote_{test_id}_{i}'}
+                for i, opt in enumerate(options)
+            ]
+            keyboard = [buttons[:2]]
+            if len(buttons) > 2:
+                keyboard.append(buttons[2:])
+
+            result = await self.telegram.send_message(
+                chat_id=self.channel_id,
+                text=self.formatter.format_test(test_data),
+                parse_mode='HTML',
+                reply_markup={'inline_keyboard': keyboard}
+            )
+
+        if not result.get('ok'):
+            logger.error("❌ Failed to send quiz: %s", result)
+            return False
+
+        self.topic_history.add_test_entry(
+            batch_topic or "Quiz", test_data['question'], test_data['answer']
+        )
+        self.test_count += 1
+        if batch_topic is None:
+            self.current_test = test_data
+            self.test_message_id = result['result']['message_id']
+        if mode != 'poll':
+            self.active_tests[test_id] = {
+                'options': options,
+                'correct_idx': correct_idx,
+                'votes': {},
+                'counts': {i: 0 for i in range(len(options))},
+                'explanation': explanation
+            }
+        logger.info("✅ Quiz sent (Test #%d)", self.test_count)
+        return True
+
+    async def generate_and_send_batch_tests(self, topic: str, mode: str = 'inline'):
+        """Check each batch item against history, including earlier successful sends."""
+        try:
             memory_context = self.topic_history.get_test_memory_context()
             tests = await self.ai_client.generate_batch_tests(topic, memory_context=memory_context)
             if not tests or not isinstance(tests, list):
                 logger.error("❌ Failed to generate batch tests data.")
                 return
 
-            logger.info(f"✅ Generated {len(tests)} tests. Sending to channel...")
-
+            sent = 0
             for test_data in tests:
-                if mode == 'poll':
-                    options = [test_data['answer']] + test_data.get('incorrect', [])
-                    random.shuffle(options)
-                    correct_idx = options.index(test_data['answer'])
+                if not self._valid_quiz(test_data):
+                    logger.warning("Skipping incomplete batch quiz.")
+                    continue
 
-                    question = test_data.get('question', 'Test Question')
-                    explanation = test_data.get('explanation', '')
-
-                    result = await self.telegram.send_poll(
-                        chat_id=self.channel_id,
-                        question=question,
-                        options=options,
-                        type='quiz',
-                        correct_option_id=correct_idx,
-                        explanation=explanation,
-                        explanation_parse_mode='HTML'
-                    )
-                else:
-                    formatted_post = self.formatter.format_test(test_data)
-                    options = [test_data['answer']] + test_data.get('incorrect', [])
-                    random.shuffle(options)
-
-                    test_id = str(uuid.uuid4())
-                    correct_idx = options.index(test_data['answer'])
-
-                    self.active_tests[test_id] = {
-                        'options': options,
-                        'correct_idx': correct_idx,
-                        'votes': {},
-                        'counts': {i: 0 for i in range(len(options))},
-                        'explanation': test_data.get('explanation', '')
-                    }
-
-                    keyboard_buttons = []
-                    for i, opt in enumerate(options):
-                        keyboard_buttons.append({'text': f'{opt}'.strip(), 'callback_data': f'testvote_{test_id}_{i}'})
-
-                    inline_keyboard = []
-                    if len(keyboard_buttons) >= 2:
-                        inline_keyboard.append([keyboard_buttons[0], keyboard_buttons[1]])
-                        if len(keyboard_buttons) > 2:
-                            inline_keyboard.append(keyboard_buttons[2:])
-                    else:
-                        inline_keyboard.append(keyboard_buttons)
-
-                    reply_markup = {'inline_keyboard': inline_keyboard}
-
-                    result = await self.telegram.send_message(
-                        chat_id=self.channel_id,
-                        text=formatted_post,
-                        parse_mode='HTML',
-                        reply_markup=reply_markup
-                    )
-
-                if result.get('ok'):
-                    self.test_count += 1
-                    self.topic_history.add_test_entry(topic, test_data.get('question', ''), test_data.get('answer', ''))
-                else:
-                    logger.error("❌ Failed to send batch test: %s", result)
+                async with self._quiz_lock:
+                    is_dup, reason = self.topic_history.check_test_duplication(test_data)
+                    if is_dup:
+                        logger.warning("Skipping duplicate batch quiz: %s", reason)
+                        continue
+                    if await self._publish_quiz(test_data, mode, batch_topic=topic):
+                        sent += 1
 
                 await asyncio.sleep(6)
 
-            logger.info(f"✅ Finished sending {len(tests)} tests to channel.")
+            logger.info("Sent %d of %d batch quizzes.", sent, len(tests))
 
         except Exception as e:
             logger.error("❌ Error sending batch tests: %s", e)

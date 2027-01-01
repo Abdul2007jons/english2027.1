@@ -58,7 +58,7 @@ class AIClient:
     ) -> dict:
         """
         Generate a high-impact, professional English lesson with anti-repetition memory.
-        Enforces a structured teaching format: Hook -> 3 Core Breakdown Items -> Pro Tip -> Micro-Challenge.
+        Start with three teaching bullets and finish with a pro tip.
         """
         category_hint = f"Category: {category}\n" if category else ""
         memory_block = f"\n{memory_context}\n" if memory_context else ""
@@ -129,7 +129,7 @@ Pair these extreme adjectives with strong adverbs — _absolutely, utterly, deep
         content = await asyncio.to_thread(self._get_ai_response, messages, temperature)
         if not content:
             print("AI generation failed for lesson; using fallback lesson.")
-            return self._get_fallback_lesson(topic)
+            return self._get_fallback_lesson()
 
         try:
             parsed = self._parse_lesson(content, fallback_topic=topic, category=category)
@@ -137,7 +137,7 @@ Pair these extreme adjectives with strong adverbs — _absolutely, utterly, deep
             return parsed
         except Exception as e:
             print(f"Error parsing lesson: {e}; using fallback lesson.")
-            return self._get_fallback_lesson(topic)
+            return self._get_fallback_lesson()
 
     async def generate_test(
         self,
@@ -361,8 +361,9 @@ JSON format:
 
         # Clean lesson body: start directly at the first bullet item (drop any hook/heading)
         bullet_match = re.search(r"(^|\n)\s*•\s*", lesson_body)
-        if bullet_match:
-            lesson_body = lesson_body[bullet_match.start():].strip()
+        if not bullet_match:
+            raise ValueError("Missing lesson bullets")
+        lesson_body = lesson_body[bullet_match.start():].strip()
 
         # Drop any trailing "Your Turn" / challenge section or hashtags if the model added them
         lesson_body = re.split(r"\n\s*💬\s*\*\*Your Turn", lesson_body, maxsplit=1)[0].strip()
@@ -408,17 +409,9 @@ JSON format:
             elif explanation:
                 explanation += "\n" + line_str
 
-        # Clean placeholders
-        if not question:
-            question = "She couldn't help .... when she heard the hilarious news. 🤔"
-        if not answer:
-            answer = "laughing"
-        if not incorrect1:
-            incorrect1 = "to laugh"
-        if not incorrect2:
-            incorrect2 = "laugh"
-        if not explanation:
-            explanation = "💡 The phrase 'can't help' is always followed by a gerund (-ing) when it means unable to prevent oneself."
+        # Never mix an incomplete AI response with parts of an unrelated quiz.
+        if not all((question, answer, incorrect1, incorrect2, explanation)):
+            raise ValueError("Incomplete quiz response")
 
         return {
             "type": "test",
@@ -429,8 +422,8 @@ JSON format:
         }
 
     def _get_fallback_lesson(self, topic: str = "") -> dict:
-        """High-value emergency fallback lesson if all APIs fail"""
-        topic_title = topic or "💡 Power Words: Replace 'Very Tired'"
+        """Keep the old call signature, but label the fixed content with its own title."""
+        topic_title = "💡 Power Words: Replace 'Very Tired'"
         body = (
             "• **Exhausted** — Completely drained of physical or mental energy.\n"
             "  ✍️ _After running the 10km marathon, Sarah was utterly exhausted._ 🏃‍♀️\n"
